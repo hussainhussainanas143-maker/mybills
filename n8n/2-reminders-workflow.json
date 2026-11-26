@@ -1,0 +1,297 @@
+{
+  "name": "LifeAdmin - Reminders and Digest (n8n)",
+  "nodes": [
+    {
+      "parameters": {
+        "rule": {
+          "interval": [
+            {
+              "field": "days",
+              "daysInterval": 1,
+              "triggerAtHour": 9,
+              "triggerAtMinute": 0
+            }
+          ]
+        }
+      },
+      "id": "2a08bb06-fabc-4aa2-a708-6a15cc4d2572",
+      "name": "Daily 9am IST",
+      "type": "n8n-nodes-base.scheduleTrigger",
+      "typeVersion": 1.2,
+      "position": [
+        0,
+        200
+      ]
+    },
+    {
+      "parameters": {
+        "method": "GET",
+        "url": "=YOUR_SUPABASE_URL/rest/v1/items?select=id,name,store,category,expiry_date,users(telegram_id),reminders(stage)&status=eq.active&expiry_date=gte.{{ $now.toFormat('yyyy-MM-dd') }}&expiry_date=lte.{{ $now.plus({ days: 30 }).toFormat('yyyy-MM-dd') }}",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "apikey",
+              "value": "YOUR_SUPABASE_KEY"
+            }
+          ]
+        }
+      },
+      "id": "dc1e2a8c-3b34-4895-96e7-e106c5014d0c",
+      "name": "Get due items",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        240,
+        200
+      ],
+      "alwaysOutputData": true
+    },
+    {
+      "parameters": {
+        "jsCode": "// Which reminders are due today? (30 / 7 / 1 / 0 days before coverage ends)\nconst today = new Date().toLocaleDateString('en-CA', { timeZone: 'Asia/Kolkata' });\nconst dl = (iso) => Math.round((Date.parse(iso + 'T00:00:00Z') - Date.parse(today + 'T00:00:00Z')) / 86400000);\nconst stageOf = (d) => { if (d == null || d < 0) return null; for (const s of [0, 1, 7, 30]) if (d <= s) return s; return null; };\nconst fmt = (iso) => new Date(iso + 'T00:00:00Z').toLocaleDateString('en-GB', { day: '2-digit', month: 'short', year: 'numeric', timeZone: 'UTC' });\nconst textOf = (it, d) => {\n  const when = d === 0 ? 'TODAY' : d === 1 ? 'tomorrow' : 'in ' + d + ' days';\n  const icon = d <= 1 ? '🚨' : '⏰';\n  const store = it.store ? ' (' + it.store + ')' : '';\n  if (it.category === 'subscription') return icon + ' ' + it.name + store + ' renews/ends ' + when + ' (' + fmt(it.expiry_date) + ').\\nNot using it? Cancel before it charges you.';\n  if (it.category === 'insurance') return icon + ' ' + it.name + store + ' expires ' + when + ' (' + fmt(it.expiry_date) + ').\\nRenew in time to avoid a coverage gap.';\n  return icon + ' ' + it.name + store + ' - warranty ends ' + when + ' (' + fmt(it.expiry_date) + ').\\nAny issue with it? Tell me what is wrong and I will draft the claim.';\n};\nconst out = [];\nfor (const it of $input.all().map(x => x.json)) {\n  if (!it.id || !it.users || it.users.telegram_id === 111111111) continue;   // 111111111 = shared demo account\n  const d = dl(it.expiry_date), s = stageOf(d);\n  if (s === null || (it.reminders || []).some(r => r.stage === s)) continue;\n  out.push({ json: { item_id: it.id, telegram_id: it.users.telegram_id, stage: s, text: textOf(it, d) } });\n}\nreturn out;"
+      },
+      "id": "fda05914-e832-410c-ab99-da46958aa99c",
+      "name": "Pick due",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        480,
+        200
+      ]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "YOUR_SUPABASE_URL/rest/v1/reminders",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "apikey",
+              "value": "YOUR_SUPABASE_KEY"
+            },
+            {
+              "name": "Prefer",
+              "value": "return=representation"
+            }
+          ]
+        },
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify({ item_id: $json.item_id, stage: $json.stage }) }}"
+      },
+      "id": "339449d9-bf78-425a-9fc0-341a46cda083",
+      "name": "Reserve reminder",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        720,
+        200
+      ],
+      "onError": "continueErrorOutput"
+    },
+    {
+      "parameters": {
+        "chatId": "={{ $('Pick due').all().find(x => x.json.item_id === $json.item_id && x.json.stage === $json.stage).json.telegram_id }}",
+        "text": "={{ $('Pick due').all().find(x => x.json.item_id === $json.item_id && x.json.stage === $json.stage).json.text }}",
+        "additionalFields": {
+          "appendAttribution": false
+        }
+      },
+      "id": "22663a46-5f09-4f34-96dc-3783469d9960",
+      "name": "Send reminder",
+      "type": "n8n-nodes-base.telegram",
+      "typeVersion": 1.2,
+      "position": [
+        960,
+        200
+      ],
+      "retryOnFail": true,
+      "maxTries": 3,
+      "waitBetweenTries": 2000,
+      "onError": "continueRegularOutput"
+    },
+    {
+      "parameters": {
+        "rule": {
+          "interval": [
+            {
+              "field": "months",
+              "monthsInterval": 1,
+              "triggerAtDayOfMonth": 1,
+              "triggerAtHour": 9,
+              "triggerAtMinute": 0
+            }
+          ]
+        }
+      },
+      "id": "e025966a-a43b-4878-9af9-b0dca8bd545f",
+      "name": "Monthly digest (1st, 9am IST)",
+      "type": "n8n-nodes-base.scheduleTrigger",
+      "typeVersion": 1.2,
+      "position": [
+        0,
+        460
+      ]
+    },
+    {
+      "parameters": {
+        "method": "GET",
+        "url": "=YOUR_SUPABASE_URL/rest/v1/items?select=*,users(telegram_id)&status=neq.archived",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "apikey",
+              "value": "YOUR_SUPABASE_KEY"
+            }
+          ]
+        }
+      },
+      "id": "99497102-44b8-4fa2-bacb-9f3293784f9a",
+      "name": "Get all items",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        240,
+        460
+      ],
+      "alwaysOutputData": true
+    },
+    {
+      "parameters": {
+        "jsCode": "const today = new Date().toLocaleDateString('en-CA', { timeZone: 'Asia/Kolkata' });\nconst day = (iso) => Math.round((Date.parse(iso + 'T00:00:00Z') - Date.parse(today + 'T00:00:00Z')) / 86400000);\nconst fmt = (iso) => new Date(iso + 'T00:00:00Z').toLocaleDateString('en-GB', { day: '2-digit', month: 'short', year: 'numeric', timeZone: 'UTC' });\nconst by = {};\nfor (const it of $input.all().map(x => x.json)) { if (it.id && it.users && it.users.telegram_id !== 111111111) (by[it.users.telegram_id] = by[it.users.telegram_id] || []).push(it); }\nconst out = [];\nfor (const [tid, items] of Object.entries(by)) {\n  const soon = items.filter(i => i.status === 'active' && i.expiry_date && day(i.expiry_date) >= 0 && day(i.expiry_date) <= 30).sort((a, b) => day(a.expiry_date) - day(b.expiry_date));\n  const spent = items.filter(i => i.purchase_date && day(i.purchase_date) <= 0 && day(i.purchase_date) >= -30).reduce((s, i) => s + Number(i.amount || 0), 0);\n  const subs = items.filter(i => i.category === 'subscription' && i.status === 'active').map(i => i.name);\n  let t = '📅 Your monthly LifeAdmin digest\\n\\n';\n  t += soon.length ? 'Ending in the next 30 days:\\n' + soon.map(i => '• ' + i.name + ' - ' + fmt(i.expiry_date) + ' (' + day(i.expiry_date) + 'd)').join('\\n') : 'Nothing expires in the next 30 days. 🎉';\n  t += '\\n\\n💸 Added in the last 30 days: ₹' + spent.toLocaleString('en-IN');\n  if (subs.length) t += '\\n🔁 Active subscriptions: ' + subs.join(', ') + '. Still using all of them?';\n  out.push({ json: { telegram_id: Number(tid), text: t } });\n}\nreturn out;"
+      },
+      "id": "6e4a9282-cebf-432a-8762-83bce0547650",
+      "name": "Build digests",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        480,
+        460
+      ]
+    },
+    {
+      "parameters": {
+        "chatId": "={{ $json.telegram_id }}",
+        "text": "={{ $json.text }}",
+        "additionalFields": {
+          "appendAttribution": false
+        }
+      },
+      "id": "513b27db-a875-4f64-9291-00dcb591061f",
+      "name": "Send digest",
+      "type": "n8n-nodes-base.telegram",
+      "typeVersion": 1.2,
+      "position": [
+        720,
+        460
+      ],
+      "retryOnFail": true,
+      "maxTries": 3,
+      "waitBetweenTries": 2000,
+      "onError": "continueRegularOutput"
+    },
+    {
+      "parameters": {
+        "content": "## LifeAdmin - reminders (n8n Cloud)\nDaily 9am IST: items ending in 30 / 7 / 1 / 0 days. Each (item, stage) is RESERVED in the database first (unique key), so a reminder is never sent twice, even if another job also runs.\nMonthly digest on the 1st.\n\nPick the Telegram credential on the 2 Telegram nodes.",
+        "width": 520,
+        "height": 190
+      },
+      "id": "7972e1aa-3699-4e4e-a780-873a5f0ffdee",
+      "name": "Note 0-80",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [
+        0,
+        -80
+      ]
+    }
+  ],
+  "connections": {
+    "Daily 9am IST": {
+      "main": [
+        [
+          {
+            "node": "Get due items",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Get due items": {
+      "main": [
+        [
+          {
+            "node": "Pick due",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Pick due": {
+      "main": [
+        [
+          {
+            "node": "Reserve reminder",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Reserve reminder": {
+      "main": [
+        [
+          {
+            "node": "Send reminder",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Monthly digest (1st, 9am IST)": {
+      "main": [
+        [
+          {
+            "node": "Get all items",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Get all items": {
+      "main": [
+        [
+          {
+            "node": "Build digests",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Build digests": {
+      "main": [
+        [
+          {
+            "node": "Send digest",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "active": false,
+  "settings": {
+    "executionOrder": "v1",
+    "timezone": "Asia/Kolkata"
+  },
+  "pinData": {}
+}
